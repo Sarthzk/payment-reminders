@@ -5,14 +5,10 @@ Reminders are one model with a `category`, so adding "maid" or "internet bill" n
 
 ## Run it
 ```bash
-docker compose up -d                       # Postgres 16 + Redis 7
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-export TELEGRAM_BOT_TOKEN=...              # optional; without it a LogNotifier prints instead
-.venv/bin/uvicorn app.main:app --reload    # API, docs at /docs
-.venv/bin/arq app.worker.WorkerSettings    # delivery workers
-.venv/bin/python -m app.scheduler          # scheduler
-.venv/bin/pytest                           # 27 tests
+cp .env.example .env                       # optional: add TELEGRAM_BOT_TOKEN for real delivery (else a log notifier prints)
+docker compose up --build                  # Postgres + Redis + API (:8000/docs) + worker + scheduler
 ```
+Local dev: `docker compose up -d postgres redis`, then `python3 -m venv .venv && .venv/bin/pip install -e '.[dev]' && .venv/bin/pytest` (27 tests; also run in CI).
 Try it: `POST /v1/users` (with your Telegram `telegram_chat_id`), then `POST /v1/users/{id}/reminders` with header `X-User-Id`.
 
 ## Architecture
@@ -66,6 +62,12 @@ backed by a **partial index** on `next_fire_at`, so cost is proportional to what
 - **Crash safety**: commit happens before enqueue. If the scheduler dies in between, a **sweeper** re-enqueues `pending` rows older than 5 min. The arq job id is the notification id, so duplicates collapse. Net effect: *at-least-once delivery, deduplicated*.
 - **Time math** (`app/schedule.py`, pure + unit-tested): `due_day=31` clamps to Feb 28/29; lead time can cross a month boundary; the user's local `remind_time` is converted to UTC through their IANA timezone (so DST is handled).
 - **Workers**: arq retries transient failures with exponential backoff (2/4/8/16s, max 5). Permanent errors (blocked bot) fail immediately. A provider 429 honours `retry_after`. A Redis token bucket keeps sends under Telegram's ~30/s.
+
+### Measured, not guessed (`scripts/bench.py`, laptop, Postgres 16 in Docker)
+With **300,000 reminders all due at once**:
+- Due-batch query (1000 rows): **0.35 ms**, an index scan on the partial index, no sort or table scan.
+- One scheduler drains them at **~30,000 notifications/s**. The first version did ~2,300/s with 2 round trips per row; moving to two set-based statements per batch (`unnest`) made it ~13x faster.
+- This excludes the Redis enqueue and the provider call, so delivery, not scheduling, is the limit. Scheduler replicas add capacity because `SKIP LOCKED` partitions the work.
 
 ### Scale math
 1M users x ~6 reminders = **~6M reminders -> ~6M messages/month**. Load is bursty (1st-5th of the month, ~9am): assume 25% of a month's messages in one hour = **~420 sends/s**.

@@ -1,3 +1,15 @@
+# `docker compose up` runs everything. For local dev/tests only the two datastores are needed:
+#   docker compose up -d postgres redis
+x-app: &app
+  build: .
+  environment: &env
+    DATABASE_URL: postgresql+asyncpg://reminders:reminders@postgres:5432/reminders
+    REDIS_URL: redis://redis:6379
+    TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_started}
+
 services:
   postgres:
     image: postgres:16
@@ -13,3 +25,13 @@ services:
   redis:
     image: redis:7
     ports: ["6379:6379"]
+  api:
+    <<: *app
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    ports: ["8000:8000"]
+  worker:
+    <<: *app
+    command: arq app.worker.WorkerSettings
+  scheduler:
+    <<: *app
+    command: python -m app.scheduler

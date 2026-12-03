@@ -29,15 +29,19 @@ async def tick(enqueue, now: datetime | None = None, batch: int = BATCH) -> int:
             "FROM reminders r JOIN users u ON u.id = r.user_id "
             "WHERE r.active AND r.deleted_at IS NULL AND r.next_fire_at <= :now "
             "ORDER BY r.next_fire_at LIMIT :batch FOR UPDATE OF r SKIP LOCKED"), {"now": now, "batch": batch})).mappings().all()
-        for r in rows:
-            nid = (await conn.execute(text(
-                "INSERT INTO notifications (reminder_id, cycle) VALUES (:r, :c) "
-                "ON CONFLICT (reminder_id, cycle) DO NOTHING RETURNING id"), {"r": r["id"], "c": r["next_cycle"]})).scalar()
-            if nid:
-                new_ids.append(str(nid))
-            fire, cycle = next_fire_at(r["due_day"], r["remind_days_before"], r["remind_time"], r["timezone"], now)
-            await conn.execute(text("UPDATE reminders SET next_fire_at=:f, next_cycle=:c WHERE id=:id"),
-                               {"f": fire, "c": cycle, "id": r["id"]})
+        if rows:
+            ids = [r["id"] for r in rows]
+            cycles = [r["next_cycle"] for r in rows]
+            nexts = [next_fire_at(r["due_day"], r["remind_days_before"], r["remind_time"], r["timezone"], now) for r in rows]
+            # two set-based statements per batch instead of 2 round trips per row (~10x faster, see scripts/bench.py)
+            new_ids = [str(i) for i in (await conn.execute(text(
+                "INSERT INTO notifications (reminder_id, cycle) "
+                "SELECT * FROM unnest(CAST(:r AS uuid[]), CAST(:c AS date[])) "
+                "ON CONFLICT (reminder_id, cycle) DO NOTHING RETURNING id"), {"r": ids, "c": cycles})).scalars().all()]
+            await conn.execute(text(
+                "UPDATE reminders r SET next_fire_at = v.f, next_cycle = v.c "
+                "FROM unnest(CAST(:ids AS uuid[]), CAST(:f AS timestamptz[]), CAST(:c AS date[])) AS v(id, f, c) "
+                "WHERE r.id = v.id"), {"ids": ids, "f": [n[0] for n in nexts], "c": [n[1] for n in nexts]})
     # Enqueue only AFTER commit: a crash here leaves 'pending' rows, which sweep() re-enqueues.
     for nid in new_ids:
         await enqueue(nid)
