@@ -8,7 +8,7 @@ Reminders are one model with a `category`, so adding "maid" or "internet bill" n
 cp .env.example .env                       # optional: add TELEGRAM_BOT_TOKEN for real delivery (else a log notifier prints)
 docker compose up --build                  # Postgres + Redis + API (:8000/docs) + worker + scheduler
 ```
-Local dev: `docker compose up -d postgres redis`, then `python3 -m venv .venv && .venv/bin/pip install -e '.[dev]' && .venv/bin/pytest` (27 tests; also run in CI).
+Local dev: `docker compose up -d postgres redis`, then `python3 -m venv .venv && .venv/bin/pip install -e '.[dev]' && .venv/bin/pytest` (32 tests; also run in CI).
 Try it: `POST /v1/users` (with your Telegram `telegram_chat_id`), then `POST /v1/users/{id}/reminders` with header `X-User-Id`.
 
 ## Architecture
