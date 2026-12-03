@@ -29,11 +29,15 @@ def _check_tz(v: str | None) -> str | None:
     return v
 
 
+# Postgres bigint range; anything larger would be a 500 from the database instead of a 422
+ChatId = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
+
+
 class UserIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Name
     timezone: str = "Asia/Kolkata"
-    telegram_chat_id: int | None = None
+    telegram_chat_id: ChatId | None = None
     _tz = field_validator("timezone")(_check_tz)
 
 
@@ -41,7 +45,7 @@ class UserPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Name | None = None
     timezone: str | None = None
-    telegram_chat_id: int | None = None
+    telegram_chat_id: ChatId | None = None
     _tz = field_validator("timezone")(_check_tz)
 
 

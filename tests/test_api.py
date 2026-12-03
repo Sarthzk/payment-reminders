@@ -96,3 +96,21 @@ async def test_delete_user_stops_reminders(client, user, hdr):
     rid = (await client.post(f"/v1/users/{user['id']}/reminders", json=REMINDER, headers=hdr)).json()["id"]
     assert (await client.delete(f"/v1/users/{user['id']}", headers=hdr)).status_code == 204
     assert (await client.get(f"/v1/users/{user['id']}", headers=hdr)).status_code == 404
+
+
+async def test_huge_chat_id_is_422_not_500(client):
+    r = await client.post("/v1/users", json={"name": "X", "telegram_chat_id": 10**30})
+    assert r.status_code == 422
+    u = (await client.post("/v1/users", json={"name": "Y"})).json()
+    p = await client.patch(f"/v1/users/{u['id']}", json={"telegram_chat_id": 10**30}, headers={"X-User-Id": u["id"]})
+    assert p.status_code == 422
+
+
+async def test_rate_limit_cannot_be_dodged_with_fake_user_ids(client, monkeypatch):
+    from app import config, main
+    await main._redis.delete(*[k async for k in main._redis.scan_iter("rl:*")] or ["rl:none"])
+    monkeypatch.setattr(config, "RATE_LIMIT_PER_MIN", 3)
+    codes = [(await client.get("/healthz", headers={"X-User-Id": f"00000000-0000-0000-0000-{i:012d}"})).status_code
+             for i in range(5)]
+    await main._redis.delete(*[k async for k in main._redis.scan_iter("rl:*")] or ["rl:none"])
+    assert codes[:3] == [200, 200, 200] and codes[3:] == [429, 429]

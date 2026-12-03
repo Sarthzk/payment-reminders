@@ -27,7 +27,7 @@ async def tick(enqueue, now: datetime | None = None, batch: int = BATCH) -> int:
         rows = (await conn.execute(text(
             "SELECT r.id, r.next_cycle, r.due_day, r.remind_days_before, r.remind_time, u.timezone "
             "FROM reminders r JOIN users u ON u.id = r.user_id "
-            "WHERE r.active AND r.deleted_at IS NULL AND r.next_fire_at <= :now "
+            "WHERE r.active AND r.deleted_at IS NULL AND u.deleted_at IS NULL AND r.next_fire_at <= :now "
             "ORDER BY r.next_fire_at LIMIT :batch FOR UPDATE OF r SKIP LOCKED"), {"now": now, "batch": batch})).mappings().all()
         if rows:
             ids = [r["id"] for r in rows]

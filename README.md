@@ -87,11 +87,11 @@ With **300,000 reminders all due at once**:
 ## 5. Validation and error handling
 - **Pydantic at the boundary**: amount > 0 (max 2 decimals), due_day 1-31, days_before 0-7, payee 1-80 chars, ISO currency, enum category, real IANA timezone, unknown fields rejected. **DB CHECK constraints** repeat the key rules as a second line of defence.
 - **All errors are RFC 7807** `application/problem+json`: 401/403 auth, 404, 409 (duplicate payment / version conflict), 422 (with per-field errors), 429 (rate limit, `Retry-After`), 500 (generic message + request id; stack trace only in logs).
-- **Rate limiting** per user in Redis; it **fails open** so a Redis outage can't take the API down.
+- **Rate limiting** per client IP in Redis; it **fails open** so a Redis outage can't take the API down.
 - **Payment cycle check**: you can only mark a real due date of that reminder as paid.
 
 ## Shortcuts taken (1-hour build) and the production path
 - Header auth -> JWT. Plain `schema.sql` -> Alembic migrations before the first schema change.
 - Telegram only -> multi-channel with per-user preference and fallback.
 - Not built: UI, observability (metrics on queue depth, sweep counts, failure rate), dead-letter review, notification quiet hours.
-- `arq` counts rate-limit retries toward `job_try`; fine at this scale, revisit if a provider throttles heavily.
+- Worker retries: waiting on the rate limit never counts as a failure (arq `max_tries` is set very high); only real send failures count, in `notifications.attempts` (max 5).

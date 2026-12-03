@@ -27,8 +27,10 @@ app.include_router(router)
 
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
-    """Fixed-window limit per caller (user id, else IP). Fails OPEN: Redis being down must not take the API down."""
-    who = request.headers.get("x-user-id") or (request.client.host if request.client else "anon")
+    """Fixed-window limit per client IP. Fails OPEN: Redis being down must not take the API down.
+    Keyed on IP, not X-User-Id: that header is chosen by the caller, so keying on it let anyone dodge the limit.
+    shortcut: behind a load balancer run uvicorn with --proxy-headers and --forwarded-allow-ips so this is the real client IP."""
+    who = request.client.host if request.client else "anon"
     key = f"rl:{who}:{int(time.time() // 60)}"
     try:
         n = await _redis.incr(key)

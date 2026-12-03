@@ -112,10 +112,42 @@ async def test_permanent_error_fails_without_retry(client, user, hdr):
 
 async def test_transient_error_retries_then_gives_up(client, user, hdr):
     nid = await _pending_nid(client, user, hdr)
-    ctx = {"notifier": Boom(TransientError("503")), "redis": FakeRedis(), "job_try": 1}
-    with pytest.raises(Retry):
-        await worker.send_reminder(ctx, nid)
-    assert await _status(nid) == "pending"
-    ctx["job_try"] = worker.MAX_TRIES
+    ctx = {"notifier": Boom(TransientError("503")), "redis": FakeRedis()}
+    for _ in range(worker.MAX_TRIES - 1):  # failures are counted in the DB, not by arq's job_try
+        with pytest.raises(Retry):
+            await worker.send_reminder(ctx, nid)
+        assert await _status(nid) == "pending"
     assert await worker.send_reminder(ctx, nid) == "failed"
     assert await _status(nid) == "failed"
+
+
+class OverLimitRedis(FakeRedis):
+    async def incr(self, k): return worker.SENDS_PER_SEC + 1
+
+
+async def test_rate_limit_waits_do_not_use_up_attempts(client, user, hdr):
+    nid = await _pending_nid(client, user, hdr)
+    n = LogNotifier()
+    ctx = {"notifier": n, "redis": OverLimitRedis()}
+    for _ in range(worker.MAX_TRIES * 3):  # far more waits than allowed real failures
+        with pytest.raises(Retry):
+            await worker.send_reminder(ctx, nid)
+    assert await _status(nid) == "pending" and n.sent == []
+    assert await worker.send_reminder({"notifier": n, "redis": FakeRedis()}, nid) == "sent"
+
+
+async def test_deleted_user_is_not_picked_or_sent(client, user, hdr):
+    await make_due_reminder(client, user, hdr)
+    async with engine.begin() as conn:  # the half-finished delete: user marked deleted, reminders still active
+        await conn.execute(text("UPDATE users SET deleted_at = now()"))
+    async def enqueue(n): pass
+    assert await scheduler.tick(enqueue) == 0
+
+
+async def test_worker_skips_if_user_deleted_after_scheduling(client, user, hdr):
+    nid = await _pending_nid(client, user, hdr)
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE users SET deleted_at = now()"))
+    n = LogNotifier()
+    assert await worker.send_reminder({"notifier": n, "redis": FakeRedis()}, nid) == "skipped"
+    assert n.sent == []
